@@ -48,10 +48,20 @@ def _read_train_log(path: str) -> Optional[Dict[str, Any]]:
 
 
 def _steps(log: Dict[str, Any]) -> List[Dict[str, Any]]:
-    rows = log.get("steps") if isinstance(log, dict) else log
-    if not isinstance(rows, list):
+    """Return the per-step records of a training log.
+
+    The log holds the records under ``step_records`` (the name the
+    training script writes) and, for older logs, under ``history``.  The
+    ``steps`` key holds the *count* of the steps, not the records, so it
+    is not used here.
+    """
+    if not isinstance(log, dict):
         return []
-    return [row for row in rows if isinstance(row, dict)]
+    for key in ("step_records", "history", "step_details"):
+        rows = log.get(key)
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+    return []
 
 
 def _fmt(value: Any, digits: int = 3) -> str:

@@ -348,8 +348,9 @@ echo "--- 2c  the training stack"
 # The last 4.x release (4.57.6) works with torch 2.5 and already knows the
 # modern ``dtype=`` keyword, so the compatibility layer finds a valid name.
 ${PY} -m pip install -q \
-  "transformers>=4.56,<5" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
-  "accelerate>=0.30" "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
+  "transformers>=4.56,<5" "peft>=0.13,<0.18" "trl>=0.9,<0.25" \
+  "datasets>=2.19,<4" "accelerate>=1.0,<1.5" \
+  "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
   "scipy>=1.11" "pulp>=2.7" "pytest>=7.4" "pytest-timeout>=2.2" || {
   echo "    FAILED"
   exit 1

@@ -221,7 +221,7 @@ def main(argv=None) -> int:
         # the trainer needs them.  The generator is handed the same objects
         # once they are available, so it does not load a third copy of the
         # weights and it samples on the same device as the policy.
-        generator = HuggingFaceGenerator(args.model)
+        generator = HuggingFaceGenerator(args.model, device=args.device)
 
     rollout_config = RolloutConfig(
         num_samples=args.num_generations,
@@ -433,6 +433,10 @@ def main(argv=None) -> int:
                 "quotas": quotas,
                 "steps": len(step_records),
                 "history": step_records,
+                # The same list under the name the report builder reads, so
+                # that the deliverable tables can be filled without a
+                # hand-written conversion step.
+                "step_records": step_records,
                 "wall_time_seconds": round(time.perf_counter() - started, 2),
                 "generated_tokens": total_tokens,
                 "verifier_stats": runtime.stats,

@@ -219,8 +219,9 @@ echo "    installing the training stack..."
 # modern ``dtype=`` keyword, so the compatibility layer in
 # ``src/nl2mp/training/compat.py`` finds a valid spelling everywhere.
 ${PY} -m pip install -q \
-  "transformers>=4.56,<5" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
-  "accelerate>=0.30" "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
+  "transformers>=4.56,<5" "peft>=0.13,<0.18" "trl>=0.9,<0.25" \
+  "datasets>=2.19,<4" "accelerate>=1.0,<1.5" \
+  "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
   "scipy>=1.11" "pulp>=2.7" "pytest>=7.4" "pytest-timeout>=2.2" || {
   echo "    FAILED"
   exit 1

@@ -48,6 +48,11 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--registry", default="artifacts/registry.jsonl", help="registry path"
     )
+    parser.add_argument(
+        "--device",
+        default="",
+        help="where the model is loaded; empty means the GPU when there is one",
+    )
     args = parser.parse_args(argv)
 
     path = os.path.join(args.data, f"{args.split}.jsonl")
@@ -65,6 +70,7 @@ def main(argv=None) -> int:
         max_seq_length=args.max_seq_length,
         lora_r=args.lora_r,
         use_lora=not args.no_lora,
+        device=args.device,
     )
     sft_config = SftConfig(
         output_dir=args.output,
@@ -150,7 +156,15 @@ def _merge_sft_base(
 
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        base = AutoModelForCausalLM.from_pretrained(base_model)
+        from nl2mp.models import resolve_dtype
+
+        # The dtype has to be requested explicitly.  ``from_pretrained``
+        # defaults to float32, which doubles the size of the exported
+        # checkpoint and makes every later stage twice as slow as it needs
+        # to be.
+        base = AutoModelForCausalLM.from_pretrained(
+            base_model, dtype=resolve_dtype("bfloat16")
+        )
         model = PeftModel.from_pretrained(base, adapter_dir)
         tokenizer = AutoTokenizer.from_pretrained(adapter_dir)
     else:

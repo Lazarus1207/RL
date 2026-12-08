@@ -48,6 +48,11 @@ def main(argv=None) -> int:
         default="hf",
         help="'echo' returns the reference, so the path can be checked without a GPU",
     )
+    parser.add_argument(
+        "--device",
+        default="",
+        help="where the model is loaded; empty means the GPU when one is available",
+    )
     args = parser.parse_args(argv)
 
     test_path = os.path.join(args.data, f"{args.split}.jsonl")
@@ -77,6 +82,10 @@ def main(argv=None) -> int:
         generator = HuggingFaceGenerator(
             args.model, base_model=args.model, adapter_path=args.adapter
         )
+        # The generator loads the model itself, so it has to be told where
+        # to put it.  Without this the evaluation would sample on the CPU.
+        if args.device:
+            generator.device = args.device
     runtime = VerificationRuntime()
     adapter = RewardAdapter()
 

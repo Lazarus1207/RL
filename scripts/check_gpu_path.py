@@ -210,6 +210,55 @@ def main(argv=None) -> int:
             tokenizer = None
             print("  skipped (no peft)")
 
+        # --- 2b. the backward pass with gradient checkpointing ------------
+        # Gradient checkpointing detaches the graph between the checkpointed
+        # blocks when the reentrant implementation is used, so the
+        # gradients never reach the adapter and the backward pass fails
+        # with "element 0 of tensors does not require grad and does not
+        # have a grad_fn". This check runs a real backward pass with the
+        # checkpointing switched on, which is the configuration the SFT
+        # stage uses on the server.
+        _section("the backward pass with gradient checkpointing")
+        if has_peft:
+            from nl2mp.models import ModelConfig, load_model
+
+            ckpt_config = ModelConfig(
+                base_model=base_dir,
+                use_lora=True,
+                gradient_checkpointing=True,
+                lora_r=4,
+                lora_alpha=8,
+                lora_target_modules=("q_proj", "v_proj"),
+                dtype="float32",
+            )
+            ckpt_model = load_model(ckpt_config, for_training=True)
+            ckpt_trainable = [
+                p for p in ckpt_model.parameters() if p.requires_grad
+            ]
+            _check(
+                len(ckpt_trainable) > 0,
+                "the checkpointed policy has trainable parameters",
+            )
+            try:
+                import torch
+
+                ckpt_model.train()
+                ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
+                out = ckpt_model(input_ids=ids, labels=ids)
+                out.loss.backward()
+                got_grad = any(
+                    p.grad is not None and float(p.grad.abs().sum()) > 0.0
+                    for p in ckpt_trainable
+                )
+                _check(
+                    got_grad,
+                    "the backward pass reaches the adapter parameters",
+                )
+            except Exception as exc:  # pragma: no cover - diagnostic path
+                _check(False, f"the backward pass failed: {exc}")
+            finally:
+                del ckpt_model
+
         # --- 3. the merged SFT-base ---------------------------------------
         _section("the merged SFT-base")
         from nl2mp.artifacts import merge_and_export
