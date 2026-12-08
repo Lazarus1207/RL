@@ -202,11 +202,10 @@ class TestFreezeLogicWithoutTransformers:
 
 def _load_policy(directory):
     """Load the policy with a LoRA adapter, as the training script does."""
-    from transformers import AutoModelForCausalLM
-
+    from nl2mp.training.compat import from_pretrained_causal_lm
     from nl2mp.training.policy import DEFAULT_LORA_TARGET_MODULES
 
-    model = AutoModelForCausalLM.from_pretrained(
+    model = from_pretrained_causal_lm(
         directory, dtype="float32"
     )
     try:

@@ -418,3 +418,57 @@ class TestTheReferenceModelHasNoTorchNameError:
         reference = AutoModelForCausalLM.from_pretrained(tiny_base)
         values = token_ops.reference_log_probs(reference, batch)
         assert values.shape[0] == 1
+
+
+class TestTheDtypeKeywordIsPortable:
+    """``transformers`` renamed the dtype keyword of ``from_pretrained``.
+
+    4.x takes ``torch_dtype=`` and 5.x takes ``dtype=``.  The training
+    scripts have to work with both, because the training box and the
+    laptop do not necessarily run the same release.
+    """
+
+    def test_the_keyword_is_one_of_the_two_known_names(self):
+        from nl2mp.training import compat
+
+        assert compat._dtype_keyword() in ("dtype", "torch_dtype")
+
+    def test_a_model_loads_through_the_compatibility_layer(self, tiny_base):
+        import torch
+
+        from nl2mp.training.compat import from_pretrained_causal_lm
+
+        model = from_pretrained_causal_lm(tiny_base, dtype=torch.float32)
+        assert model is not None
+        parameter = next(model.parameters())
+        assert parameter.dtype == torch.float32
+
+    def test_the_dtype_keyword_is_accepted_by_this_install(self, tiny_base):
+        """The keyword the layer detected must really work here.
+
+        Otherwise the layer would silently fall back to loading the model
+        in its default dtype, which on a training box means the wrong
+        precision and a much larger memory footprint.
+        """
+        import torch
+
+        from transformers import AutoModelForCausalLM
+
+        from nl2mp.training import compat
+
+        key = compat._dtype_keyword()
+        try:
+            AutoModelForCausalLM.from_pretrained(tiny_base, **{key: torch.float32})
+        except TypeError as error:  # pragma: no cover - only on a mismatch
+            pytest.fail(
+                f"transformers does not accept {key!r}, which the "
+                f"compatibility layer detected: {error}"
+            )
+
+    def test_the_sft_loader_uses_the_compatibility_layer(self, tiny_base):
+        """The SFT model loader must not hard-code ``torch_dtype=``."""
+        from nl2mp.models import ModelConfig, load_model
+
+        config = ModelConfig(base_model=tiny_base, dtype="float32")
+        model = load_model(config, for_training=False)
+        assert model is not None
