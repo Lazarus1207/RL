@@ -249,7 +249,59 @@ class TestPdeExport:
         operator = export_pde_operator(ir)
         assert operator["equations"]
         for equation in operator["equations"]:
-            assert equation["rhs"] != "0", "the equation is empty"
+            # A homogeneous PDE has a right-hand side of zero, which is a
+            # perfectly valid equation: the source term is simply absent.
+            # What must not happen is that the equation as a whole is
+            # empty, because that means the model carries no equation at
+            # all.  The check therefore looks at the left-hand side, and
+            # only insists that the right-hand side is present as a
+            # rendered expression.
+            assert equation["lhs"] != "0", "the equation is empty"
+            assert "rhs" in equation and equation["rhs"] is not None
+            assert equation["latex"]
+
+    def test_every_pde_equation_is_not_empty(self):
+        """Every PDE of the whole split carries a non-empty equation.
+
+        The check is made over the whole split and not over the first
+        record only, because the templates differ in whether they carry
+        a source term.  A test that only looks at one record passes by
+        accident when the data happens to be arranged in a particular
+        order.
+        """
+        records = _by_task("PDE")
+        if not records:
+            return
+        for record in records:
+            ir = ModelIR.from_dict(record.reference)
+            operator = export_pde_operator(ir)
+            assert operator["equations"], f"{record.problem_id} has no equation"
+            for equation in operator["equations"]:
+                assert equation["lhs"] != "0", (
+                    f"{record.problem_id} carries an empty equation"
+                )
+
+    def test_the_homogeneous_pde_is_exported_correctly(self):
+        """A PDE without a source term is exported as a zero right-hand side.
+
+        The homogeneous families exist on purpose, so the exporter must
+        render them and must not confuse them with a missing equation.
+        """
+        records = _by_task("PDE")
+        if not records:
+            return
+        homogeneous = []
+        for record in records:
+            ir = ModelIR.from_dict(record.reference)
+            operator = export_pde_operator(ir)
+            for equation in operator["equations"]:
+                if equation["rhs"] == "0":
+                    homogeneous.append((record.problem_id, equation))
+        if not homogeneous:
+            return
+        problem_id, equation = homogeneous[0]
+        assert equation["lhs"] != "0", f"{problem_id} lost its operator"
+        assert equation["latex"]
 
     def test_the_operator_carries_the_boundary_conditions(self):
         records = _by_task("PDE")

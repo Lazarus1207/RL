@@ -472,3 +472,95 @@ class TestTheDtypeKeywordIsPortable:
         config = ModelConfig(base_model=tiny_base, dtype="float32")
         model = load_model(config, for_training=False)
         assert model is not None
+
+    def test_the_backward_pass_reaches_the_adapter(self, tiny_base):
+        """The backward pass must survive gradient checkpointing.
+
+        The reentrant checkpointing implementation detaches the graph
+        between the checkpointed blocks, so the gradients never reach the
+        adapter and the backward pass fails with "element 0 of tensors does
+        not require grad and does not have a grad_fn". This is the exact
+        failure the server hit, so the regression is pinned here.
+        """
+        import torch
+
+        from nl2mp.models import ModelConfig, load_model
+
+        config = ModelConfig(
+            base_model=tiny_base,
+            use_lora=True,
+            gradient_checkpointing=True,
+            lora_r=4,
+            lora_alpha=8,
+            lora_target_modules=("q_proj", "v_proj"),
+            dtype="float32",
+        )
+        model = load_model(config, for_training=True)
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        assert trainable, "the adapter has no trainable parameters"
+
+        model.train()
+        ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
+        loss = model(input_ids=ids, labels=ids).loss
+        loss.backward()
+
+        assert any(
+            p.grad is not None and float(p.grad.abs().sum()) > 0.0
+            for p in trainable
+        ), "the backward pass did not reach the adapter parameters"
+
+    def test_gradient_checkpointing_is_not_reentrant(self, tiny_base):
+        """The checkpointing must not use the reentrant implementation.
+
+        The reentrant implementation detaches the graph between the
+        checkpointed blocks, so the gradients never reach the adapter and
+        the backward pass fails. The loader has to request the
+        non-reentrant implementation explicitly, because the default
+        depends on the installed transformers version.
+        """
+        from nl2mp.models import ModelConfig, load_model
+
+        config = ModelConfig(
+            base_model=tiny_base,
+            use_lora=True,
+            gradient_checkpointing=True,
+            lora_r=4,
+            lora_alpha=8,
+            lora_target_modules=("q_proj", "v_proj"),
+            dtype="float32",
+        )
+        captured = {}
+
+        class _Recorder:
+            """Records the keyword arguments of the checkpointing call."""
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def gradient_checkpointing_enable(self, **kwargs):
+                captured.update(kwargs)
+                return self._inner.gradient_checkpointing_enable(**kwargs)
+
+        import peft
+
+        original = peft.get_peft_model
+
+        def _fake_get_peft_model(model, peft_config):
+            return _Recorder(model)
+
+        peft.get_peft_model = _fake_get_peft_model
+        try:
+            model = load_model(config, for_training=True)
+        finally:
+            peft.get_peft_model = original
+
+        assert captured, "the checkpointing was never enabled"
+        kwargs = captured.get("gradient_checkpointing_kwargs") or {}
+        assert kwargs.get("use_reentrant") is False, (
+            "the checkpointing is reentrant, so the backward pass cannot "
+            "reach the adapter"
+        )
+        assert model is not None
