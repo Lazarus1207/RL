@@ -217,6 +217,10 @@ def main(argv=None) -> int:
         # rollout -> verify -> reward path can be exercised without a GPU.
         generator = EchoGenerator({r.problem_id: r.reference for r in records})
     else:
+        # The policy model and the tokenizer are loaded further down, because
+        # the trainer needs them.  The generator is handed the same objects
+        # once they are available, so it does not load a third copy of the
+        # weights and it samples on the same device as the policy.
         generator = HuggingFaceGenerator(args.model)
 
     rollout_config = RolloutConfig(
@@ -255,6 +259,15 @@ def main(argv=None) -> int:
                 resume_adapter_from=args.resume_adapter_from,
                 device=device,
             )
+            # The HF generator samples with the very same weights and the
+            # very same tokenizer as the policy.  Sharing them removes one
+            # extra copy of the model from the GPU and, more importantly,
+            # guarantees that the behaviour policy and the rollout agree.
+            if isinstance(generator, HuggingFaceGenerator):
+                generator.model = model
+                generator.tokenizer = tokenizer
+                generator.model_config = None
+                generator.base_model = ""
             reference = attach_reference_model(
                 model, args.model, device=device
             )
