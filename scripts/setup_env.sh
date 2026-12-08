@@ -116,7 +116,7 @@ if [ -z "${PREFIX}" ]; then
   BEST_FREE=0
   for cand in \
     "${NL2MP_DISK:-}" \
-    /DATA/disk1 /DATA/disk2 /DATA /scratch /data /mnt /workspace
+    /DATA/disk2 /DATA/disk1 /DATA /scratch /data /mnt /workspace
   do
     [ -n "${cand}" ] || continue
     [ -d "${cand}" ] || continue
@@ -125,7 +125,10 @@ if [ -z "${PREFIX}" ]; then
     free_kb="$(df -Pk "${cand}" 2>/dev/null | awk 'NR==2 {print $4}')"
     [ -n "${free_kb}" ] || continue
     echo "    ${cand} has $((free_kb / 1024 / 1024)) GB free"
-    # the disk with the most room wins
+    # The disk with the most room wins.  disk2 is listed first so that it is
+    # preferred when the volumes are close: the shared disk1 and the root
+    # filesystem on this machine are both nearly full, and the model cache
+    # is several gigabytes on its own.
     if [ "${free_kb}" -gt "${BEST_FREE}" ]; then
       BEST_FREE="${free_kb}"
       PREFIX="${cand}/$(basename "${HOME}")/nl2mp_env"
@@ -147,8 +150,19 @@ export PIP_CACHE_DIR="${PREFIX}/pip_cache"
 mkdir -p "${PIP_CACHE_DIR}" 2>/dev/null
 export TMPDIR="${PREFIX}/tmp"
 mkdir -p "${TMPDIR}" 2>/dev/null
+
+# The model weights are the biggest thing that gets downloaded -- a 7B base
+# model is about 15 GB.  The default Hugging Face cache lives in the home
+# directory, and the home directory here sits on a nearly full root
+# filesystem.  It has to be moved onto the big disk as well.
+export HF_HOME="${HF_HOME:-${PREFIX}/hf_cache}"
+export HUGGINGFACE_HUB_CACHE="${HF_HOME}/hub"
+export TRANSFORMERS_CACHE="${HUGGINGFACE_HUB_CACHE}"
+mkdir -p "${HUGGINGFACE_HUB_CACHE}" 2>/dev/null
+
 echo "    the environment root : ${PREFIX}"
 echo "    the pip cache        : ${PIP_CACHE_DIR}"
+echo "    the model cache      : ${HF_HOME}"
 echo
 
 # ---------------------------------------------------------------------------
@@ -277,6 +291,15 @@ echo
 echo "--- 2b  torch"
 if ${PY} -c "import torch" >/dev/null 2>&1; then
   echo "    torch is already there: $(${PY} -c 'import torch; print(torch.__version__)' 2>&1)"
+  # The upper bound is enforced even when torch is already installed, because
+  # a later "pip install -U" of some other package may drag a newer torch in
+  # and break transformers 4.x.
+  if ! ${PY} -c "import torch; raise SystemExit(0 if torch.__version__.split('+')[0] < '2.6' else 1)" 2>/dev/null; then
+    echo "    WARNING: this torch is 2.6 or newer."
+    echo "    The transformers 4.x in this project expects torch < 2.6."
+    echo "    If the model classes fail to import, downgrade with:"
+    echo "      ${PY} -m pip install 'torch<2.6' --index-url ${TORCH_INDEX}"
+  fi
 else
   # Before downloading three gigabytes, check that the target disk has
   # room.  The failure mode otherwise is the unhelpful
@@ -303,7 +326,7 @@ else
       exit 1
     fi
   fi
-  ${PY} -m pip install torch --index-url "${TORCH_INDEX}" -q || {
+  ${PY} -m pip install "torch<2.6" --index-url "${TORCH_INDEX}" -q || {
     echo "    FAILED.  Check the CUDA version with nvidia-smi and pick the"
     echo "    matching index url (cu118 / cu121 / cu124)."
     echo
@@ -317,8 +340,15 @@ fi
 echo
 
 echo "--- 2c  the training stack"
+# The versions are pinned.  ``transformers`` 5.x requires torch >= 2.6 and
+# silently disables its whole torch backend when it finds an older torch,
+# which shows up as
+#   ImportError: LlamaForCausalLM requires the PyTorch library but it was
+#   not found in your environment
+# The last 4.x release (4.57.6) works with torch 2.5 and already knows the
+# modern ``dtype=`` keyword, so the compatibility layer finds a valid name.
 ${PY} -m pip install -q \
-  "transformers>=4.44" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
+  "transformers>=4.56,<5" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
   "accelerate>=0.30" "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
   "scipy>=1.11" "pulp>=2.7" "pytest>=7.4" "pytest-timeout>=2.2" || {
   echo "    FAILED"
@@ -327,13 +357,86 @@ ${PY} -m pip install -q \
 echo "    done"
 echo
 
+# ---------------------------------------------------------------------------
+# 2c-bis.  the versions that are actually in place
+#
+# The check matters: a transformers that is too new for the installed torch
+# does not fail at install time, it fails much later when the first model is
+# loaded.  Better to see it here.
+# ---------------------------------------------------------------------------
+echo "--- 2c-bis  checking that the versions fit together"
+# The check is done by a small python program, because the question "do these
+# two versions work together?" is answered by importing them, and importing
+# them is exactly what fails when they do not.
+#
+# The failure mode this guards against is worth spelling out: a transformers
+# that is too new for the installed torch does not fail at install time.  It
+# fails much later, when the first model is loaded, with
+#
+#   ImportError: LlamaForCausalLM requires the PyTorch library but it was
+#   not found in your environment
+#
+# which reads as if torch were missing altogether.  Better to see it here.
+cat > "${PREFIX}/check_versions.py" <<'PYEOF'
+import sys
+
+try:
+    import torch
+    import transformers
+except ImportError as exc:
+    print(f"    could not import torch or transformers: {exc}")
+    raise SystemExit(1)
+
+print(f"    torch {torch.__version__}, transformers {transformers.__version__}")
+
+from transformers.utils import import_utils
+
+if not import_utils.is_torch_available():
+    print("    transformers has disabled its torch backend.")
+    print("    That happens when transformers is newer than the torch that is")
+    print("    installed.  Fix it with:")
+    print("      pip install 'transformers>=4.56,<5'")
+    raise SystemExit(1)
+
+try:
+    from transformers import AutoModelForCausalLM  # noqa: F401
+except ImportError as exc:
+    print(f"    the model classes cannot be imported: {exc}")
+    raise SystemExit(1)
+
+if not torch.cuda.is_available():
+    print("    torch is there but CUDA is not visible.")
+    print("    That is not fatal for the checks, but it is fatal for the training.")
+else:
+    print(f"    CUDA is on, {torch.cuda.device_count()} device(s)")
+PYEOF
+
+if ! ${PY} "${PREFIX}/check_versions.py"; then
+  echo
+  echo "    FAILED: the installed versions do not work together."
+  echo
+  echo "    The usual cause is a transformers that is too new for the torch"
+  echo "    in this environment.  Fix it with:"
+  echo "      ${PY} -m pip install 'transformers>=4.56,<5'"
+  echo
+  exit 1
+fi
+echo
+
 echo "--- 2d  vLLM (optional, but 10x faster sampling)"
+# vLLM 0.6 and later need torch >= 2.6, which this environment cannot have.
+# The attempt is made anyway, because the resolution is taken care of: if
+# pip tries to pull a newer torch it is refused by the pin below, and the
+# sampler falls back to transformers.
 if ${PY} -c "import vllm" >/dev/null 2>&1; then
   echo "    vLLM is already there"
-elif ${PY} -m pip install -q vllm 2>/dev/null; then
+elif ${PY} -m pip install -q --no-deps vllm 2>/dev/null \
+     && ${PY} -c "import vllm" >/dev/null 2>&1; then
   echo "    done: $(${PY} -c 'import vllm; print(vllm.__version__)' 2>&1)"
 else
   echo "    skipped (this is fine: the sampler falls back to transformers)"
+  echo "    vLLM needs torch >= 2.6, and this environment has torch"
+  echo "    $(${PY} -c 'import torch; print(torch.__version__)' 2>&1)."
 fi
 echo
 

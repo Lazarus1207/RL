@@ -197,7 +197,9 @@ echo "    the free space before torch:"
 df -h "${ENV_ROOT}" 2>/dev/null | tail -1
 
 echo "    installing torch (this is the big one, about 2.5 GB)..."
-${PY} -m pip install torch --index-url "${TORCH_INDEX}" -q || {
+# The upper bound is not cosmetic: ``transformers`` 5.x requires torch >= 2.6
+# and disables its torch backend when it finds an older one.
+${PY} -m pip install "torch<2.6" --index-url "${TORCH_INDEX}" -q || {
   echo "    FAILED."
   echo "    If the error mentions 'No space left on device', check:"
   echo "      df -h ${ENV_ROOT} ${HOME}"
@@ -208,8 +210,16 @@ ${PY} -m pip install torch --index-url "${TORCH_INDEX}" -q || {
 echo "    torch: $(${PY} -c 'import torch; print(torch.__version__)' 2>&1)"
 
 echo "    installing the training stack..."
+# The versions are pinned on purpose.  ``transformers`` 5.x requires torch
+# >= 2.6 and silently disables its whole torch backend when it finds an
+# older torch, which shows up much later as
+#   ImportError: LlamaForCausalLM requires the PyTorch library but it was
+#   not found in your environment
+# The last 4.x release (4.57.6) works with torch 2.5 and already accepts the
+# modern ``dtype=`` keyword, so the compatibility layer in
+# ``src/nl2mp/training/compat.py`` finds a valid spelling everywhere.
 ${PY} -m pip install -q \
-  "transformers>=4.44" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
+  "transformers>=4.56,<5" "peft>=0.11" "trl>=0.9" "datasets>=2.19" \
   "accelerate>=0.30" "safetensors>=0.4" "numpy>=1.24" "sympy>=1.12" \
   "scipy>=1.11" "pulp>=2.7" "pytest>=7.4" "pytest-timeout>=2.2" || {
   echo "    FAILED"

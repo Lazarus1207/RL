@@ -199,9 +199,16 @@ if [ "${missing}" -eq 0 ]; then
   echo "The code arrived intact.  Next:"
   echo
   echo "  cd ${TARGET}"
-  echo "  pip install -e . --no-build-isolation"
+  echo "  source /DATA/disk2/zhongyingze/venvs/nl2mp/bin/activate"
+  echo "  python -m pip install -e . --no-build-isolation -q"
+  echo
+  echo "  # the versions have to fit together: transformers 5.x needs torch"
+  echo "  # >= 2.6 and disables its torch backend when it finds an older one."
+  echo "  python -m pip install 'transformers>=4.56,<5'"
+  echo "  python -m pip install 'torch<2.6' --index-url https://download.pytorch.org/whl/cu121"
+  echo
   echo "  python -m scripts.build_data --output data/dataset --instances 200 --seed 13"
-  echo "  python -m pytest tests -q            # expect 163 passed"
+  echo "  python -m pytest tests -q            # expect 174 passed"
 else
   echo "WARNING: ${missing} file(s) are missing.  Do not start the training."
 fi
