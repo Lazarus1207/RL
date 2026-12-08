@@ -347,8 +347,16 @@ def _assign_groups(
     """Assign the template groups of one task to the splits.
 
     The groups are shuffled and then handed to the split that is furthest
-    below its target *for this task*.  The first round keeps at least one
-    group in every split when there are enough groups to go around.
+   below its target *for this task*.  The first round keeps at least one
+   group in every split when there are enough groups to go around.
+
+    Two targets are honoured at the same time: the number of *records* and
+    the number of *template groups*.  The second one matters as much as
+    the first, because a split that holds a single template measures the
+    generalisation to one formulation only.  Balancing the groups keeps
+    the held-out sets wide enough to say something about generalisation,
+    even when the group sizes make the record ratios impossible to hit
+    exactly.
     """
     keys = sorted(by_template)
     if not keys:
@@ -360,22 +368,33 @@ def _assign_groups(
     total = sum(len(items) for items in by_template.values())
     targets = {name: total * ratios.get(name, 0.0) for name in SPLITS}
     current = {name: 0 for name in SPLITS}
+    group_count = {name: 0 for name in SPLITS}
+    group_target = {
+        name: max(1, round(len(keys) * ratios.get(name, 0.0))) for name in SPLITS
+    }
 
     def _pick() -> str:
-        """The split that is furthest below its target."""
+        """The split that is furthest below its target.
+
+        The group deficit is weighed more heavily than the record
+        deficit, because the number of distinct formulations decides how
+        much a split can say about generalisation.
+        """
         best_split = None
-        best_deficit = None
+        best_score = None
         for name in SPLITS:
-            deficit = targets[name] - current[name]
-            if deficit <= 0:
-                continue
-            if best_deficit is None or deficit > best_deficit:
-                best_deficit = deficit
+            group_deficit = group_target[name] - group_count[name]
+            record_deficit = targets[name] - current[name]
+            # A split that is already over its record target is not
+            # disqualified, but it must not win over a split that is
+            # still short on groups.
+            score = (group_deficit * 1000.0) + (record_deficit if record_deficit > 0 else 0.0)
+            if group_deficit < 0:
+                score -= 1000.0
+            if best_score is None or score > best_score:
+                best_score = score
                 best_split = name
-        if best_split is None:
-            # Every split is full; the split with the fewest records wins.
-            best_split = min(SPLITS, key=lambda n: (current[n], n))
-        return best_split
+        return best_split or SPLITS[0]
 
     # The first pass guarantees a minimum coverage: when there are at least
     # as many groups as splits, one group goes to each split.
@@ -386,6 +405,7 @@ def _assign_groups(
         for name, key in zip(SPLITS, coverage):
             result[name].extend(by_template[key])
             current[name] += len(by_template[key])
+            group_count[name] += 1
         remaining = [k for k in keys if k not in set(coverage)]
     else:
         remaining = list(ordered)
@@ -394,6 +414,7 @@ def _assign_groups(
         name = _pick()
         result[name].extend(by_template[key])
         current[name] += len(by_template[key])
+        group_count[name] += 1
 
 
 def describe_split_balance(

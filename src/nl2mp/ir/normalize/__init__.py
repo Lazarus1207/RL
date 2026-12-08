@@ -483,6 +483,76 @@ def _as_rational(expr: Expr) -> Optional[Fraction]:
     return None
 
 
+def _substitute_parameters(
+    expr: Expr, params: Mapping[str, Fraction]
+) -> Expr:
+    """Replace every parameter by its value.
+
+    A source term such as ``s * x`` is a polynomial in the coordinates
+    once the parameter is known, but not before.  Substituting the value
+    first makes the two spellings comparable and keeps the source term
+    exact.
+    """
+    if not params:
+        return expr
+    if isinstance(expr, Symbol):
+        if expr.id in params:
+            return Rational(params[expr.id])
+        return expr
+    if isinstance(expr, Mul):
+        return Mul(
+            tuple(_substitute_parameters(arg, params) for arg in expr.args)
+        )
+    if isinstance(expr, Add):
+        return Add(tuple(_substitute_parameters(arg, params) for arg in expr.args))
+    if isinstance(expr, Neg):
+        return Neg(_substitute_parameters(expr.arg, params))
+    if isinstance(expr, Pow):
+        return Pow(
+            _substitute_parameters(expr.base, params),
+            expr.exponent,
+        )
+    return expr
+
+
+def _as_constant(
+    expr: Expr, params: Mapping[str, Fraction]
+) -> Optional[Fraction]:
+    """Return the value of an expression that is constant over the domain.
+
+    A constant expression is a rational number, a parameter, or a product
+    of such things.  The wave equation writes its coefficient as
+    ``c * c`` rather than as a single parameter, and the difference
+    between the two spellings must not change whether the model can be
+    verified.
+    """
+    value = _as_rational(expr)
+    if value is not None:
+        return value
+    if isinstance(expr, Symbol) and expr.id in params:
+        return params[expr.id]
+    if isinstance(expr, Mul):
+        total = Fraction(1)
+        for factor in expr.args:
+            part = _as_constant(factor, params)
+            if part is None:
+                return None
+            total *= part
+        return total
+    if isinstance(expr, Add):
+        total = Fraction(0)
+        for term in expr.args:
+            part = _as_constant(term, params)
+            if part is None:
+                return None
+            total += part
+        return total
+    if isinstance(expr, Neg):
+        part = _as_constant(expr.arg, params)
+        return None if part is None else -part
+    return None
+
+
 # --- LP canonicalization ---------------------------------------------------
 
 
@@ -1142,6 +1212,11 @@ def _pde_split(
     spatial_vars = [mapping.get(s, s) for s in spatial]
 
     def walk(expr: Expr, sign: Fraction, poly_vars: Sequence[str]) -> None:
+        # The parameters are replaced by their values before anything else
+        # happens.  A source term such as ``s * x`` is then a plain
+        # polynomial in the coordinates, and a coefficient such as
+        # ``c * c`` is a plain number.
+        expr = _substitute_parameters(expr, params)
         if isinstance(expr, Add):
             for arg in expr.args:
                 walk(arg, sign, poly_vars)
@@ -1166,17 +1241,26 @@ def _pde_split(
                 # A pure constant on this branch contributes to the source.
                 _add(source, _constant_monomial(len(poly_vars)), sign * coef)
                 return
-            if len(rest) == 2:
-                # A product of two non-constant factors, for example
-                # ``kappa * u_xx``.  When exactly one of them is a derivative
-                # term, the product is a scaled derivative; the other factor
-                # must then be a constant (a parameter or a rational).
+            if len(rest) >= 2:
+                # A product of non-constant factors, for example
+                # ``kappa * u_xx`` or ``c * c * u_xx``.  When exactly one of
+                # them is a derivative term, the product is a scaled
+                # derivative; the remaining factors must together be
+                # constant (a parameter, a rational, or a product of
+                # them).
                 derivative_factors = [f for f in rest if isinstance(f, Derivative)]
                 other_factors = [f for f in rest if not isinstance(f, Derivative)]
-                if len(derivative_factors) == 1 and len(other_factors) == 1:
-                    value = _as_rational(other_factors[0])
-                    if value is None and isinstance(other_factors[0], Symbol):
-                        value = params.get(other_factors[0].id)
+                if len(derivative_factors) == 1 and other_factors:
+                    # The non-derivative factors are multiplied together
+                    # first, so that ``c * c`` is recognised as one
+                    # constant factor instead of two unknown ones.
+                    value = Fraction(1)
+                    for factor in other_factors:
+                        part = _as_constant(factor, params)
+                        if part is None:
+                            value = None
+                            break
+                        value *= part
                     if value is None:
                         raise ValueError(
                             "a PDE term multiplies a derivative by a non-constant "

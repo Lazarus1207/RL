@@ -663,7 +663,15 @@ def _compare_parameters(
 def _compare_bounds(
     candidate: CanonicalLP, reference: CanonicalLP
 ) -> Tuple[float, str, Optional[str]]:
-    """Compare explicit variable-bound rows."""
+    """Compare explicit variable-bound rows.
+
+    A row that involves a single variable is a bound on that variable.  The
+    comparison accepts a bound that is written with a different positive
+    factor, because ``x <= 9`` and ``2 * x <= 18`` describe the same
+    half-space.  Without that, a candidate that merely scaled a
+    constraint would be rejected even though the feasible set is
+    unchanged.
+    """
 
     def bound_rows(lp: CanonicalLP) -> Dict[str, List[Tuple[Fraction, str]]]:
         out: Dict[str, List[Tuple[Fraction, str]]] = {}
@@ -675,12 +683,46 @@ def _compare_bounds(
             out.setdefault(var, []).append((const, rel))
         return out
 
+    def equivalent(
+        a: Sequence[Tuple[Fraction, str]], b: Sequence[Tuple[Fraction, str]]
+    ) -> bool:
+        """Whether two bound lists describe the same half-spaces.
+
+        Two bounds are the same when they have the same direction and
+        their constants differ by a **positive** factor.  The bounds of one
+        variable are matched one to one, and every bound of the reference
+        must find a partner.
+        """
+        if len(a) != len(b):
+            return False
+        unused = list(b)
+        for const_a, rel_a in a:
+            partner = None
+            for index, (const_b, rel_b) in enumerate(unused):
+                if rel_a != rel_b:
+                    continue
+                if const_b == 0:
+                    # A bound at zero matches only a bound at zero.
+                    if const_a == 0:
+                        partner = index
+                        break
+                    continue
+                if const_a == 0:
+                    continue
+                if const_a / const_b > 0:
+                    partner = index
+                    break
+            if partner is None:
+                return False
+            unused.pop(partner)
+        return not unused
+
     cand_bounds = bound_rows(candidate)
     ref_bounds = bound_rows(reference)
     for var in ref_bounds:
         cand_set = sorted(cand_bounds.get(var, []))
         ref_set = sorted(ref_bounds[var])
-        if cand_set != ref_set:
+        if not equivalent(cand_set, ref_set):
             detail = f"bounds of {var!r} differ: {cand_set} vs {ref_set}"
             return 0.0, detail, f"bounds of {var!r} differ"
     return 1.0, "variable bounds identical", None
