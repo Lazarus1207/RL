@@ -37,6 +37,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from nl2mp.training.compat import from_pretrained_causal_lm
+
 #: The default LoRA target modules for a Qwen-style causal language model.
 DEFAULT_LORA_TARGET_MODULES: Tuple[str, ...] = (
     "q_proj",
@@ -118,8 +120,8 @@ def load_policy_for_rl(
     dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
     torch_dtype = dtype_map.get(str(dtype).lower(), torch.bfloat16)
 
-    model = AutoModelForCausalLM.from_pretrained(
-        sft_base_path, torch_dtype=torch_dtype
+    model = from_pretrained_causal_lm(
+        sft_base_path, dtype=torch_dtype
     )
 
     modules = list(target_modules) if target_modules else None
@@ -210,8 +212,8 @@ def attach_reference_model(
         if torch_dtype is None:
             torch_dtype = torch.bfloat16
 
-    reference = AutoModelForCausalLM.from_pretrained(
-        sft_base_path, torch_dtype=torch_dtype
+    reference = from_pretrained_causal_lm(
+        sft_base_path, dtype=torch_dtype
     )
     for parameter in reference.parameters():
         parameter.requires_grad = False
@@ -246,8 +248,8 @@ def merge_sft_adapter(
     dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
     torch_dtype = dtype_map.get(str(dtype).lower(), torch.bfloat16)
 
-    base = AutoModelForCausalLM.from_pretrained(
-        base_model_path, torch_dtype=torch_dtype
+    base = from_pretrained_causal_lm(
+        base_model_path, dtype=torch_dtype
     )
     model = PeftModel.from_pretrained(base, adapter_path)
     merged = model.merge_and_unload()
@@ -403,9 +405,9 @@ def verify_merged_matches_adapter(
     if getattr(tokenizer, "pad_token", None) is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    base = AutoModelForCausalLM.from_pretrained(base_model_path, torch_dtype=torch_dtype)
+    base = from_pretrained_causal_lm(base_model_path, dtype=torch_dtype)
     with_adapter = PeftModel.from_pretrained(base, adapter_path).to(device).eval()
-    merged = AutoModelForCausalLM.from_pretrained(merged_path, torch_dtype=torch_dtype).to(device).eval()
+    merged = from_pretrained_causal_lm(merged_path, dtype=torch_dtype).to(device).eval()
 
     max_deviation = 0.0
     checked = 0
