@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Natural-language to LP / ODE / PDE mathematical modelling with verifiable rewards (SFT + GRPO)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 authors = [{ name = "NL2MP course project" }]
 
 dependencies = [
@@ -18,9 +18,22 @@ dependencies = [
 
 [project.optional-dependencies]
 # Everything needed to train / roll out on a single H100.
+#
+# The versions are pinned on purpose.  The training box has torch 2.5.1 in a
+# shared environment that cannot be upgraded, and ``transformers`` 5.x
+# refuses to work with a torch older than 2.6 -- it disables the whole torch
+# backend and then every model class raises
+#
+#     ImportError: LlamaForCausalLM requires the PyTorch library but it was
+#     not found in your environment
+#
+# The last 4.x release, 4.57.6, supports torch 2.5 and already accepts the
+# modern ``dtype=`` keyword of ``from_pretrained`` (from 4.56 onwards), so
+# the compatibility layer in ``src/nl2mp/training/compat.py`` finds a valid
+# spelling on every supported installation.
 train = [
-    "torch>=2.3",
-    "transformers>=4.44",
+    "torch>=2.3,<2.6",
+    "transformers>=4.56,<5",
     "peft>=0.11",
     "trl>=0.9",
     "datasets>=2.19",
