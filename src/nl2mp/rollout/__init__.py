@@ -210,6 +210,30 @@ class HuggingFaceGenerator(BaseGenerator):
                 self._attach_adapter(self.adapter_path)
         return self.model, self.tokenizer
 
+    def _prepare_for_sampling(self, model: Any) -> None:
+        """Put the shared policy model into the sampling state.
+
+        The RL policy is trained with gradient checkpointing and with the
+        KV cache switched off, because the training step needs both.  The
+        rollout needs the opposite: the KV cache on, so that the sampling
+        is not quadratic in the number of generated tokens, and the model in
+        evaluation mode, so that dropout is off.  The switch is undone when
+        the training step runs again.
+        """
+        try:
+            model.config.use_cache = True
+        except AttributeError:  # pragma: no cover - exotic model wrappers
+            pass
+        model.eval()
+
+    def _restore_after_sampling(self, model: Any) -> None:
+        """Undo :meth:`_prepare_for_sampling` before the training step."""
+        try:
+            model.config.use_cache = False
+        except AttributeError:  # pragma: no cover - exotic model wrappers
+            pass
+        model.train()
+
     def _attach_adapter(self, adapter_path: str) -> None:
         """Load a LoRA adapter on top of the loaded model."""
         from peft import PeftModel
@@ -231,10 +255,14 @@ class HuggingFaceGenerator(BaseGenerator):
         # padding must be on the left.
         previous_side = getattr(tokenizer, "padding_side", "right")
         tokenizer.padding_side = "left"
+        # The policy is shared with the trainer, so the sampling state has to
+        # be set before the first token is generated.
+        self._prepare_for_sampling(model)
         try:
             return self._generate(prompts, config, model, tokenizer, device, torch)
         finally:
             tokenizer.padding_side = previous_side
+            self._restore_after_sampling(model)
 
     def _generate(
         self,
