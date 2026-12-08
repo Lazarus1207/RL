@@ -158,16 +158,19 @@ def load_model(config: ModelConfig, *, for_training: bool) -> Any:
     The model (possibly wrapped in a PEFT adapter).
     """
     import torch
-    from transformers import AutoModelForCausalLM
+    from nl2mp.training.compat import from_pretrained_causal_lm
 
     kwargs: Dict[str, Any] = {
-        "torch_dtype": resolve_dtype(config.dtype),
         "trust_remote_code": config.trust_remote_code,
     }
     if config.attn_implementation:
         kwargs["attn_implementation"] = config.attn_implementation
 
-    model = AutoModelForCausalLM.from_pretrained(config.base_model, **kwargs)
+    # The dtype keyword differs between the versions of transformers, so the
+    # loader takes care of it.
+    model = from_pretrained_causal_lm(
+        config.base_model, dtype=resolve_dtype(config.dtype), **kwargs
+    )
 
     if for_training and config.use_lora:
         from peft import LoraConfig, TaskType, get_peft_model

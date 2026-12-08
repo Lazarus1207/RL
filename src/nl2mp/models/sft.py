@@ -63,6 +63,9 @@ class SftConfig:
         The random seed.
     use_lora:
         Whether a LoRA adapter is attached to the base model.
+    max_seq_length:
+        The longest sequence, in tokens, that is trained on.  The examples
+        are truncated to this length before they are batched.
     """
 
     output_dir: str
@@ -77,6 +80,7 @@ class SftConfig:
     bf16: bool = True
     seed: int = 42
     use_lora: bool = True
+    max_seq_length: int = 2048
 
     def to_dict(self) -> Dict[str, Any]:
         """Return a JSON-friendly view of the configuration."""
@@ -141,6 +145,57 @@ def _build_scheduler(optimizer: Any, num_warmup_steps: int, num_training_steps: 
         return max(0.0, float(num_training_steps - step) / float(remaining))
 
     return LambdaLR(optimizer, lr_lambda)
+
+
+def _length_keyword(config_class: Any) -> str:
+    """Return the name that this version of ``trl`` uses for the length.
+
+    ``trl`` renamed ``max_seq_length`` to ``max_length`` in 0.16.0 and
+    removed the old name in 0.20.0, so the name has to be chosen from the
+    class that is actually installed.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(config_class.__init__).parameters
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return "max_length"
+    if "max_length" in params:
+        return "max_length"
+    if "max_seq_length" in params:
+        return "max_seq_length"
+    return "max_length"
+
+
+def _filter_config_kwargs(config_class: Any, wanted: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep only the keyword arguments that ``config_class`` accepts.
+
+    The configuration classes of ``trl`` and ``transformers`` grow and
+    shrink their keyword arguments between releases.  Passing an argument
+    that the installed version does not know about is a hard error, and a
+    training run that dies on the first step because of a renamed
+    keyword wastes an hour of machine time.  Anything that is not accepted
+    is dropped, and the caller is told which ones were dropped.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(config_class.__init__).parameters
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return dict(wanted)
+
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        # The class takes **kwargs; everything is allowed.
+        return dict(wanted)
+
+    accepted = {name for name in params if name != "self"}
+    dropped = sorted(set(wanted) - accepted)
+    if dropped:
+        print(
+            f"    (the installed trl does not accept {', '.join(dropped)}; "
+            f"those settings are left at their defaults)"
+        )
+    return {name: value for name, value in wanted.items() if name in accepted}
 
 
 def _collate(examples: Sequence[Mapping[str, Any]], pad_token_id: int) -> Dict[str, Any]:
@@ -343,24 +398,49 @@ def _train_with_trl(
     tokenizer = load_tokenizer(model_config)
     model = load_model(model_config, for_training=True)
 
-    trl_config = TrlSftConfig(
-        output_dir=config.output_dir,
-        num_train_epochs=config.num_train_epochs,
-        per_device_train_batch_size=config.per_device_train_batch_size,
-        gradient_accumulation_steps=config.gradient_accumulation_steps,
-        learning_rate=config.learning_rate,
-        warmup_ratio=config.warmup_ratio,
-        logging_steps=config.logging_steps,
-        save_strategy=config.save_strategy,
-        max_grad_norm=config.max_grad_norm,
-        bf16=config.bf16,
-        seed=config.seed,
+    # The keyword arguments of ``SFTConfig`` differ between the versions of
+    # trl: the truncation length is ``max_seq_length`` up to trl 0.15.2,
+    # ``max_length`` from trl 0.16.0, and the old name was removed in
+    # trl 0.20.0.  Only the arguments that this version really accepts are
+    # passed, so that the stage starts on every box.
+    wanted: Dict[str, Any] = {
+        "output_dir": config.output_dir,
+        "num_train_epochs": config.num_train_epochs,
+        "per_device_train_batch_size": config.per_device_train_batch_size,
+        "gradient_accumulation_steps": config.gradient_accumulation_steps,
+        "learning_rate": config.learning_rate,
+        "warmup_ratio": config.warmup_ratio,
+        "logging_steps": config.logging_steps,
+        "save_strategy": config.save_strategy,
+        "max_grad_norm": config.max_grad_norm,
+        "bf16": config.bf16,
+        "seed": config.seed,
+    }
+    length = getattr(config, "max_seq_length", None) or getattr(
+        model_config, "max_seq_length", None
     )
+    if length:
+        # The examples were built with this bound, so trl has to use the
+        # same one.  The name of the argument depends on the version.
+        wanted[_length_keyword(TrlSftConfig)] = length
+
+    trl_config = TrlSftConfig(**_filter_config_kwargs(TrlSftConfig, wanted))
+
+    # Newer versions of trl want a ``datasets.Dataset``; the older ones
+    # accept a plain list.  A list of dicts is turned into a Dataset when
+    # the package is there, and the list is kept otherwise.
+    train_dataset: Any = list(examples)
+    try:
+        import datasets as _datasets
+
+        train_dataset = _datasets.Dataset.from_list(train_dataset)
+    except Exception:  # pragma: no cover - datasets is optional
+        pass
 
     trainer_kwargs: Dict[str, Any] = {
         "model": model,
         "args": trl_config,
-        "train_dataset": list(examples),
+        "train_dataset": train_dataset,
     }
     # Newer trl versions renamed `tokenizer` to `processing_class`.
     try:
