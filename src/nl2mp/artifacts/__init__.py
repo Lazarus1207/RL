@@ -244,6 +244,65 @@ class ArtifactRegistry:
 # --- exporter ----------------------------------------------------------------
 
 
+def _verify_exported_model(output_dir: str) -> None:
+    """Check that the exported directory really holds a usable model.
+
+    An export that is incomplete, or that mixes the files of two different
+    models, loads without an error and then behaves like a model that
+    nobody trained.  That failure mode is invisible from the outside: the
+    training curve looks fine and only the final score is wrong.  The check
+    is therefore done here, before the directory is registered as a
+    checkpoint.
+    """
+    config_path = os.path.join(output_dir, "config.json")
+    if not os.path.exists(config_path):
+        raise RuntimeError(
+            f"the export to {output_dir} did not write a config.json; "
+            "the checkpoint would not be loadable"
+        )
+
+    index_path = os.path.join(output_dir, "model.safetensors.index.json")
+    weight_files: List[str] = []
+    if os.path.exists(index_path):
+        try:
+            with open(index_path, "r", encoding="utf-8") as handle:
+                index = json.load(handle)
+            weight_files = sorted(set(index.get("weight_map", {}).values()))
+        except (OSError, ValueError):  # pragma: no cover - defensive
+            weight_files = []
+    else:
+        for name in sorted(os.listdir(output_dir)):
+            if name.endswith(".safetensors") or name.endswith(".bin"):
+                weight_files.append(name)
+
+    if not weight_files:
+        raise RuntimeError(
+            f"the export to {output_dir} holds no weight file; "
+            "the checkpoint would be randomly initialised"
+        )
+
+    missing = [
+        name for name in weight_files if not os.path.exists(os.path.join(output_dir, name))
+    ]
+    if missing:
+        raise RuntimeError(
+            f"the export to {output_dir} is incomplete: "
+            f"{len(missing)} of {len(weight_files)} weight files are missing "
+            f"(for example {missing[0]})"
+        )
+
+    empty = [
+        name
+        for name in weight_files
+        if os.path.getsize(os.path.join(output_dir, name)) == 0
+    ]
+    if empty:
+        raise RuntimeError(
+            f"the export to {output_dir} holds an empty weight file "
+            f"({empty[0]}); the checkpoint would be unusable"
+        )
+
+
 def merge_and_export(
     model,
     tokenizer,
@@ -263,6 +322,23 @@ def merge_and_export(
     """
     os.makedirs(output_dir, exist_ok=True)
 
+    # A previous export may have left files behind: a stale ``config.json``
+    # or a set of weight shards of a *different* model.  ``save_pretrained``
+    # overwrites the files it writes but never removes the ones it does
+    # not, so a directory can end up holding a mixture of two models.
+    # That mixture loads without an error and then behaves like a model
+    # that nobody trained, which is very hard to see from the outside.
+    # The directory is therefore emptied first.
+    for name in sorted(os.listdir(output_dir)):
+        path = os.path.join(output_dir, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:  # pragma: no cover - defensive
+                pass
+
     model_to_save = model
     merged = False
     if hasattr(model, "merge_and_unload"):
@@ -276,6 +352,12 @@ def merge_and_export(
 
     model_to_save.save_pretrained(output_dir)
     tokenizer.save_pretrained(output_dir)
+
+    # The export is checked before it is registered: a directory that holds
+    # an incomplete model would otherwise be registered as a valid
+    # checkpoint, and the next stage would silently train on random
+    # weights.
+    _verify_exported_model(output_dir)
 
     card: Dict[str, Any] = {
         "base_model": base_model,

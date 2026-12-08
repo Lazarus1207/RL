@@ -68,6 +68,16 @@ class ModelConfig:
         Whether the model is wrapped in a LoRA adapter for training.
     gradient_checkpointing:
         Whether gradient checkpointing is enabled for training.
+    device:
+        Where the model is loaded.  An empty string means "stay where
+        ``from_pretrained`` put the model", which is the CPU.  The callers
+        that want the GPU pass ``"cuda"`` explicitly.
+
+        This is deliberately not automatic: ``from_pretrained`` always
+        loads on the CPU, and a generation that silently stays on the CPU
+        is one to two orders of magnitude slower than the same generation
+        on the GPU.  The callers that matter (the rollout, the training
+        loop and the evaluation) all pass a device explicitly.
     """
 
     base_model: str
@@ -81,6 +91,7 @@ class ModelConfig:
     trust_remote_code: bool = True
     use_lora: bool = True
     gradient_checkpointing: bool = True
+    device: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """Return a JSON-friendly view of the configuration."""
@@ -116,6 +127,40 @@ def resolve_dtype(dtype: str) -> Any:
         raise ValueError(
             f"unsupported dtype {dtype!r}; expected one of {sorted(set(mapping))}"
         ) from None
+
+
+def resolve_device(device: str = "") -> Any:
+    """Map a device name onto a ``torch.device``.
+
+    An empty string, ``"auto"`` or ``"cuda"`` means "use the GPU when one is
+    available".  ``"cpu"`` is honoured literally.  ``None`` is returned when
+    no device can be determined, so that the caller can leave the model
+    where it is.
+
+    The mapping is intentionally forgiving: a machine that has no CUDA
+    build of ``torch`` must not fail at load time, it must simply keep
+    running on the CPU.
+    """
+    try:
+        import torch
+    except ImportError:  # pragma: no cover - torch is optional
+        return None
+
+    name = str(device or "").strip().lower()
+    if name in ("", "auto"):
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if getattr(torch.backends, "mps", None) is not None and (
+            torch.backends.mps.is_available()
+        ):
+            return torch.device("mps")
+        return torch.device("cpu")
+    if name.startswith("cuda") and not torch.cuda.is_available():
+        return torch.device("cpu")
+    try:
+        return torch.device(name)
+    except (RuntimeError, ValueError):
+        return torch.device("cpu")
 
 
 # --- loading ----------------------------------------------------------------
@@ -171,6 +216,19 @@ def load_model(config: ModelConfig, *, for_training: bool) -> Any:
     model = from_pretrained_causal_lm(
         config.base_model, dtype=resolve_dtype(config.dtype), **kwargs
     )
+
+    # The model is loaded on the CPU by ``from_pretrained``.  When a device
+    # is requested it is moved there here, so that every consumer (the
+    # trainer, the rollout and the evaluation) samples on the GPU and not
+    # on the CPU.  Without this the generation would silently run on the
+    # CPU, which is one to two orders of magnitude slower.
+    if config.device:
+        target_device = resolve_device(config.device)
+        if target_device is not None:
+            try:
+                model = model.to(target_device)
+            except (RuntimeError, ValueError):  # pragma: no cover - exotic backends
+                pass
 
     if for_training and config.use_lora:
         from peft import LoraConfig, TaskType, get_peft_model

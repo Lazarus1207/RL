@@ -172,12 +172,14 @@ class HuggingFaceGenerator(BaseGenerator):
         *,
         base_model: str = "",
         adapter_path: str = "",
+        device: str = "",
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer
         self.model_config = model_config
         self.base_model = base_model
         self.adapter_path = adapter_path
+        self.device = device
 
     # --- loading ---------------------------------------------------------
 
@@ -202,6 +204,16 @@ class HuggingFaceGenerator(BaseGenerator):
                     "HuggingFaceGenerator needs either a model/tokenizer or a "
                     "model_config to load them from"
                 )
+            if self.device:
+                # The loader has to know where to put the model, because
+                # ``from_pretrained`` always loads on the CPU.
+                self.model_config.device = self.device
+            else:
+                # No device was requested, so the GPU is used when there is
+                # one.  Generating on the CPU is one to two orders of
+                # magnitude slower, which would make the evaluation
+                # unbearable.
+                self.model_config.device = "auto"
             from ..models import load_model, load_tokenizer
 
             self.tokenizer = load_tokenizer(self.model_config)
