@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nl2mp"
+version = "0.1.0"
+description = "Natural-language to LP / ODE / PDE mathematical modelling with verifiable rewards (SFT + GRPO)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "NL2MP course project" }]
+
+dependencies = [
+    "numpy>=1.24",
+    "sympy>=1.12",
+]
+
+[project.optional-dependencies]
+# Everything needed to train / roll out on a single H100.
+train = [
+    "torch>=2.3",
+    "transformers>=4.44",
+    "peft>=0.11",
+    "trl>=0.9",
+    "datasets>=2.19",
+    "accelerate>=0.30",
+    "safetensors>=0.4",
+]
+# Numeric back-ends used by the auxiliary numerical checks (section 7.6).
+backends = [
+    "scipy>=1.11",
+    "pulp>=2.7",
+]
+# Optional colocated vLLM inference engine (section 3.5).
+vllm = [
+    "vllm>=0.6",
+]
+dev = [
+    "pytest>=7.4",
+    "pytest-timeout>=2.2",
+    "ruff>=0.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nl2mp = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "slow: long running tests",
+]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
