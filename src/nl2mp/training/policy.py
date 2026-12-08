@@ -152,7 +152,19 @@ def load_policy_for_rl(
         parameter.requires_grad = "lora_" in name
 
     if gradient_checkpointing and hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable()
+        # The reentrant implementation detaches the graph between the
+        # checkpointed blocks, so the gradients never reach the adapter and
+        # the backward pass fails.  The non-reentrant implementation is
+        # requested explicitly.
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
+        # The embedding output does not require grad on its own, so the
+        # first checkpointed block would still start from a detached
+        # tensor.  This hook makes the embedding layer emit a tensor that
+        # requires grad, which is what PEFT asks for.
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
     try:
         model.config.use_cache = False
     except AttributeError:  # pragma: no cover - exotic wrappers
