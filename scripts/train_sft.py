@@ -73,6 +73,7 @@ def main(argv=None) -> int:
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         seed=args.seed,
+        max_seq_length=args.max_seq_length,
     )
 
     metrics = train_sft(records, sft_config, model_config)
