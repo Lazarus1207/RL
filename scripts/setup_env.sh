@@ -25,6 +25,43 @@ TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu121}"
 
 hr() { printf '%s\n' "------------------------------------------------------------------------"; }
 
+# ---------------------------------------------------------------------------
+# 0. repair the line endings
+#
+# A file that came from a Windows checkout can carry CRLF endings, and bash
+# then refuses to run it:
+#
+#   scripts/setup_env.sh: line 17: $'\r': command not found
+#
+# The repository carries a .gitattributes that forces LF, but the copy on
+# the server may predate it, or may have been transferred by hand.  Repairing
+# the endings here makes this script able to fix itself and its siblings.
+# ---------------------------------------------------------------------------
+echo "--- 0  the line endings"
+STRIPPED=0
+for f in "${ROOT}/scripts/"*.sh "${ROOT}"/scripts/*.bash; do
+  [ -f "${f}" ] || continue
+  # Does it contain a carriage return?  The check is done with `od` rather
+  # than with `grep $'\r'`, because the latter is not portable: some shells
+  # eat the backslash escape before grep ever sees it.
+  if LC_ALL=C od -An -tx1 "${f}" 2>/dev/null | LC_ALL=C grep -q ' 0d'; then
+    # Strip the CR.  `tr -d '\r'` removes every CR byte; since a CR only ever
+    # appears immediately before a LF in a text file, this turns CRLF into LF
+    # and leaves everything else untouched.
+    if LC_ALL=C tr -d '\015' < "${f}" > "${f}.lf" 2>/dev/null && mv -f "${f}.lf" "${f}"; then
+      chmod +x "${f}" 2>/dev/null
+      echo "    stripped the CR from $(basename "${f}")"
+      STRIPPED=$((STRIPPED + 1))
+    fi
+  fi
+done
+if [ "${STRIPPED}" -eq 0 ]; then
+  echo "    all the shell scripts are already LF"
+else
+  echo "    repaired ${STRIPPED} file(s)"
+fi
+echo
+
 echo "========================================================================"
 echo " the project: ${ROOT}"
 echo "========================================================================"
