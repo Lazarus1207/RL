@@ -186,7 +186,21 @@ def load_model(config: ModelConfig, *, for_training: bool) -> Any:
 
     if for_training:
         if config.gradient_checkpointing and hasattr(model, "gradient_checkpointing_enable"):
-            model.gradient_checkpointing_enable()
+            # The reentrant checkpointing implementation detaches the graph
+            # between the checkpointed blocks, so the gradients never reach
+            # the adapter and the backward pass fails with "element 0 of
+            # tensors does not require grad and does not have a grad_fn". The
+            # non-reentrant implementation keeps the graph connected, so it
+            # is requested explicitly.
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+            # The embedding output does not require grad on its own, so the
+            # first checkpointed block would still start from a detached
+            # tensor. This hook makes the embedding layer emit a tensor that
+            # requires grad, which is what PEFT asks for.
+            if hasattr(model, "enable_input_require_grads"):
+                model.enable_input_require_grads()
         try:
             model.config.use_cache = False
         except AttributeError:  # pragma: no cover - exotic model wrappers
